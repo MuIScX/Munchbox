@@ -79,13 +79,13 @@ def availability(base, seconds):
     while time.time() - t0 < seconds:
         s, raw, t = call(f"{base}/api/health", timeout=5)
         now = time.strftime("%H:%M:%S")
-        if s == 200:
+        if s == 200 and b'"database":true' in raw:  # degraded (DB down) counts as a failure
             ok += 1
         else:
             fail += 1
             first_fail = first_fail or now
             last_fail = now
-            print(now, "FAIL", s, raw[:60])
+            print(now, "FAIL", s, raw[:70])
         if (ok + fail) % 30 == 0:
             print(now, f"ok={ok} fail={fail}")
         time.sleep(max(0, 1 - t))
