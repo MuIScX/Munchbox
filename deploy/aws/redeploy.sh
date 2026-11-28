@@ -42,7 +42,8 @@ ID=$(aws ec2 run-instances --image-id "$AMI" --instance-type t3.large --subnet-i
   --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$STACK-rebuilder}]" \
   --user-data "$USERDATA" --query 'Instances[0].InstanceId' --output text)
 echo "Builder $ID running; waiting for it to finish (≈ 5–10 min)…"
-aws ec2 wait instance-terminated --instance-ids "$ID"
+# (the built-in instance-terminated waiter aborts while the instance is still "pending")
+until [ "$(aws ec2 describe-instances --instance-ids "$ID" --query 'Reservations[0].Instances[0].State.Name' --output text)" = terminated ]; do sleep 20; done
 for svc in $SERVICES; do
   aws ecr describe-images --repository-name "$STACK/$svc" --image-ids imageTag=latest \
     --query 'imageDetails[0].[repositoryName,imagePushedAt,imageTags[0]]' --output text
