@@ -33,10 +33,19 @@ an AWS Academy Learner Lab account (no IAM resources are created).
 
 ## Redeploying a new version
 
-Push to the `aws-deploy` branch, then either update the stack (any parameter
-change re-runs the builder), or start a fresh builder and run an *instance
-refresh* on the web ASG. The ASG's rolling-update policy keeps at least one
-instance in service.
+Push to the `aws-deploy` branch, then run in CloudShell:
+
+```bash
+curl -sLO https://raw.githubusercontent.com/MuIScX/Munchbox/aws-deploy/deploy/aws/redeploy.sh
+bash redeploy.sh munchbox "frontend"        # or "backend frontend intake"
+```
+
+It starts a temporary builder EC2 that builds and pushes the chosen images,
+then replaces the web instances one at a time. Each is removed gracefully
+(deregister → 30 s drain → terminate), and the next one goes only after the
+ASG is back to full healthy capacity, so the site stays up.
+`StartInstanceRefresh` would be simpler, but the Learner Lab service control
+policy denies it.
 
 ## Testing resilience
 

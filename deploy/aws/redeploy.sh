@@ -49,6 +49,16 @@ for svc in $SERVICES; do
     --query 'imageDetails[0].[repositoryName,imagePushedAt,imageTags[0]]' --output text
 done
 
-echo "Rolling out (instance refresh, at least 50 % of web instances stay in service)…"
-aws autoscaling start-instance-refresh --auto-scaling-group-name "$STACK-web-asg" \
-  --preferences MinHealthyPercentage=50,InstanceWarmup=180 --query InstanceRefreshId --output text
+# Rolling replacement. (StartInstanceRefresh is denied by the Learner Lab SCP, so the
+# old instances are removed gracefully: deregister -> drain -> terminate, a few at a time.)
+ASG="$STACK-web-asg"
+healthy() { aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$ASG"   --query "length(AutoScalingGroups[0].Instances[?LifecycleState=='InService'&&HealthStatus=='Healthy'])" --output text; }
+DESIRED=$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$ASG" --query 'AutoScalingGroups[0].DesiredCapacity' --output text)
+OLD=$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$ASG" --query 'AutoScalingGroups[0].Instances[].InstanceId' --output text)
+echo "Rolling out to $DESIRED web instances, replacing: $OLD"
+for id in $OLD; do
+  aws autoscaling terminate-instance-in-auto-scaling-group --instance-id "$id"     --no-should-decrement-desired-capacity --query Activity.Description --output text
+  sleep 90
+  until [ "$(healthy)" -ge "$DESIRED" ]; do sleep 15; done
+done
+echo "Done: all web instances run the new images."
