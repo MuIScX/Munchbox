@@ -287,9 +287,9 @@ Resources:
       Port: 3000
       HealthCheckPath: /login
       Matcher: {HttpCode: "200-399"}
-      HealthCheckIntervalSeconds: 15
+      HealthCheckIntervalSeconds: 10
       HealthyThresholdCount: 2
-      UnhealthyThresholdCount: 3
+      UnhealthyThresholdCount: 2
       TargetGroupAttributes:
         - {Key: deregistration_delay.timeout_seconds, Value: "30"}
   BackendTG:
@@ -299,9 +299,9 @@ Resources:
       Protocol: HTTP
       Port: 8001
       HealthCheckPath: /api/health
-      HealthCheckIntervalSeconds: 15
+      HealthCheckIntervalSeconds: 10
       HealthyThresholdCount: 2
-      UnhealthyThresholdCount: 3
+      UnhealthyThresholdCount: 2
       TargetGroupAttributes:
         - {Key: deregistration_delay.timeout_seconds, Value: "30"}
   IntakeTG:
@@ -311,9 +311,9 @@ Resources:
       Protocol: HTTP
       Port: 8002
       HealthCheckPath: /intake/health
-      HealthCheckIntervalSeconds: 15
+      HealthCheckIntervalSeconds: 10
       HealthyThresholdCount: 2
-      UnhealthyThresholdCount: 3
+      UnhealthyThresholdCount: 2
       TargetGroupAttributes:
         - {Key: deregistration_delay.timeout_seconds, Value: "30"}
   HttpListener:
