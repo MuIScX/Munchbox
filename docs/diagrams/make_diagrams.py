@@ -82,7 +82,7 @@ def save(fig, name):
 
 # ───────────────────────── 1. Conceptual ─────────────────────────
 def conceptual():
-    fig, ax = canvas(12, 6.9, "MunchBox — Conceptual Architecture")
+    fig, ax = canvas(12, 6.9, "MunchBox: Conceptual Architecture")
     owner = box(ax, 1, 45, 25, 9, "Restaurant owner", C["user"], "dashboard, reports, settings")
     staff = box(ax, 1, 29, 25, 9, "Kitchen / floor staff", C["user"], "stock counts, sales")
     pos = box(ax, 1, 11, 25, 9, "POS / receipt scanner", C["user"], "sends sales automatically")
@@ -106,7 +106,7 @@ def conceptual():
 
 # ───────────────────────── 2. Logical ─────────────────────────
 def logical():
-    fig, ax = canvas(12, 8.2, "MunchBox — Logical Architecture (three tiers)")
+    fig, ax = canvas(12, 8.2, "MunchBox: Logical Architecture (three tiers)")
     browser = box(ax, 8, 67, 26, 7, "Web browser", C["user"])
     pos = box(ax, 86, 67, 26, 7, "POS / scanner client", C["user"])
     box(ax, 22, 52, 76, 8, "Load balancer (path routing)", C["edge"],
@@ -139,7 +139,7 @@ def logical():
 
 # ───────────────────────── 3. Physical (AWS) ─────────────────────────
 def physical():
-    fig, ax = canvas(14, 10.4, "MunchBox — Physical Architecture on AWS (us-east-1)")
+    fig, ax = canvas(14, 10.4, "MunchBox: Physical Architecture on AWS (us-east-1)")
     users = box(ax, 50, 89, 40, 7, "Users and POS devices (Internet)", C["user"], fs=10)
     region(ax, 3, 0, 104, 85, "Region us-east-1", "#ffffff", ec=INK, ls="-")
     region(ax, 6, 6.5, 98, 71.5, "VPC 10.20.0.0/16", C["vpc"], ec="#1565c0")
@@ -188,7 +188,7 @@ def physical():
 
 # ───────────────────────── 4. Deployment pipeline ─────────────────────────
 def deployment():
-    fig, ax = canvas(13.4, 3.3, "MunchBox — Deployment Flow on AWS Learner Lab")
+    fig, ax = canvas(13.4, 3.3, "MunchBox: Deployment Flow on AWS Learner Lab")
     y = 9
     steps = [
         ("GitHub", "branch aws-deploy", C["user"]),
