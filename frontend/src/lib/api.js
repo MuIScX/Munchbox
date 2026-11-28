@@ -1,7 +1,7 @@
 import { getCookie, setCookie, deleteCookie } from "cookies-next";
 
-// Empty string = same origin (the load balancer / nginx routes /api/* to the backend).
-const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "";
+// Default "/api" = same origin; the load balancer / nginx routes /api/* to the backend.
+const BASE_URL = process.env.NEXT_PUBLIC_API_URL || "/api";
 
 async function request(endpoint, method = "POST", body = null, retries = 3) {
   const token = getCookie("staff_token") || getCookie("token");

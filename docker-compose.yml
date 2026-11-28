@@ -41,7 +41,7 @@ services:
 
   frontend:
     restart: unless-stopped
-    build: ./frontend   # NEXT_PUBLIC_API_URL empty -> same-origin /api calls
+    build: ./frontend   # NEXT_PUBLIC_API_URL unset -> same-origin /api calls
 
   proxy:
     restart: unless-stopped

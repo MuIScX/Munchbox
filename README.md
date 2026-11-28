@@ -202,7 +202,7 @@ uvicorn app.main:app --port 8001 --reload
 
 # Frontend (port 3000)
 cd frontend
-echo "NEXT_PUBLIC_API_URL=http://localhost:8001" > .env.local
+echo "NEXT_PUBLIC_API_URL=http://localhost:8001/api" > .env.local
 npm install && npm run dev
 
 # Intake (port 8002)
@@ -232,7 +232,7 @@ DATABASE_URL=mysql+pymysql://root:root@127.0.0.1:3306/munchbox_test JWT_SECRET=t
 | `CORS_ORIGINS` | backend | `*` | Comma-separated allowed origins |
 | `MUNCHBOX_DEVICE` | backend | `CLOUD` | `LOCAL` also writes forecast plots to disk |
 | `INTAKE_API_KEY` | intake | — | Expected `X-API-Key` header |
-| `NEXT_PUBLIC_API_URL` | frontend (build) | empty | API origin; empty = same origin |
+| `NEXT_PUBLIC_API_URL` | frontend (build) | `/api` | API base URL incl. `/api`; default = same origin `/api` |
 
 ## Deployment
 
