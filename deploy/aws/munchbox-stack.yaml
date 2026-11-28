@@ -164,6 +164,12 @@ Resources:
       Name: !Sub ${AWS::StackName}/jwt
       Description: JWT signing key for the MunchBox API
       GenerateSecretString: {PasswordLength: 64, ExcludePunctuation: true}
+  DemoAdminSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub ${AWS::StackName}/demo-admin-password
+      Description: Password of the seeded demo account (demo@munchbox.app / staff "manager")
+      GenerateSecretString: {PasswordLength: 16, ExcludePunctuation: true}
   IntakeApiKey:
     Type: AWS::SecretsManager::Secret
     Properties:
@@ -438,7 +444,12 @@ Resources:
             secret() { aws secretsmanager get-secret-value --region $REGION --secret-id "$1" --query SecretString --output text; }
             DB_PASS=$(secret ${DBSecret} | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
             JWT=$(secret ${JwtSecret})
+            DB_URL="mysql+pymysql://munchbox:$DB_PASS@${Database.Endpoint.Address}:3306/munchbox"
             aws ecr get-login-password --region $REGION | docker login --username AWS --password-stdin $REGISTRY
+            # Seed the demo restaurant once (idempotent) so the app can be logged into right away.
+            for i in 1 2 3 4 5; do
+              docker run --rm -e DATABASE_URL="$DB_URL" -e JWT_SECRET="$JWT" -e DEMO_ADMIN_PASSWORD="$(secret ${DemoAdminSecret})"                 $REGISTRY/${AWS::StackName}/backend:latest python scripts/seed_demo.py && break || sleep 20
+            done
             docker run -d --name scheduler --restart always \
               --log-driver awslogs --log-opt awslogs-region=$REGION --log-opt awslogs-group=${LogGroup} --log-opt awslogs-stream=worker/scheduler \
               -e TZ=Asia/Bangkok -e ENVIRONMENT=production \
@@ -500,6 +511,11 @@ Outputs:
   IntakeEndpoint:
     Description: POS / scanner endpoint (send header X-API-Key)
     Value: !Sub http://${ALB.DNSName}/intake/receive
+  DemoLogin:
+    Description: Demo account e-mail; password is in the DemoAdminPasswordSecret secret
+    Value: demo@munchbox.app
+  DemoAdminPasswordSecret:
+    Value: !Ref DemoAdminSecret
   IntakeApiKeySecret:
     Description: Secrets Manager secret holding the intake API key
     Value: !Ref IntakeApiKey

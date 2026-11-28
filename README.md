@@ -183,7 +183,7 @@ Manual trigger or APScheduler fires
 ### Whole stack with Docker (recommended)
 
 ```bash
-docker compose up --build        # http://localhost:8080
+docker compose up --build        # http://localhost:8088
 ```
 
 MySQL, backend, intake, frontend and an nginx proxy start together; tables are
