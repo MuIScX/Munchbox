@@ -232,12 +232,11 @@ Resources:
       RetentionInDays: 7
 
   # One-shot build server: clones the repo, builds the three images, pushes
-  # them to ECR, signals CloudFormation and terminates itself.
+  # them to ECR and terminates itself. (Learner Lab's LabRole cannot send
+  # cfn-signal, so app instances instead wait until their images exist in ECR.)
   Builder:
     Type: AWS::EC2::Instance
     DependsOn: [PublicDefaultRoute]
-    CreationPolicy:
-      ResourceSignal: {Count: 1, Timeout: PT45M}
     Properties:
       ImageId: !Ref LatestAmiId
       InstanceType: t3.large
@@ -253,9 +252,8 @@ Resources:
         Fn::Base64: !Sub |
           #!/bin/bash
           exec > >(tee /var/log/munchbox-build.log) 2>&1
-          signal() { /opt/aws/bin/cfn-signal -e "$1" --stack ${AWS::StackName} --resource Builder --region ${AWS::Region}; }
-          dnf install -y docker git aws-cfn-bootstrap
-          trap 'signal 1; shutdown -h now' ERR
+          dnf install -y docker git
+          trap 'shutdown -h now' EXIT
           set -eo pipefail
           systemctl start docker
           REGISTRY=${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com
@@ -267,9 +265,7 @@ Resources:
             docker build -t $REGISTRY/${AWS::StackName}/$svc:$TAG -t $REGISTRY/${AWS::StackName}/$svc:latest ./$svc
             docker push --all-tags $REGISTRY/${AWS::StackName}/$svc
           done
-          trap - ERR
-          signal 0
-          shutdown -h now
+          echo "BUILD_OK $TAG"
 
   # ───────────────────────────── Load balancer ─────────────────────────────
   ALB:
@@ -372,6 +368,11 @@ Resources:
             DB_URL="mysql+pymysql://munchbox:$DB_PASS@${Database.Endpoint.Address}:3306/munchbox"
             JWT=$(secret ${JwtSecret})
             INTAKE_KEY=$(secret ${IntakeApiKey})
+            for repo in backend intake frontend; do
+              until aws ecr describe-images --region $REGION --repository-name ${AWS::StackName}/$repo --image-ids imageTag=latest >/dev/null 2>&1; do
+                echo "waiting for $repo image"; sleep 20
+              done
+            done
             aws ecr get-login-password --region $REGION | docker login --username AWS --password-stdin $REGISTRY
             log() { echo "--log-driver awslogs --log-opt awslogs-region=$REGION --log-opt awslogs-group=${LogGroup} --log-opt awslogs-stream=web/$IID/$1"; }
             docker run -d --name backend --restart always -p 8001:8001 $(log backend) \
@@ -402,7 +403,7 @@ Resources:
       MaxSize: !Ref WebMaxSize
       DesiredCapacity: !Ref WebMinSize
       HealthCheckType: ELB
-      HealthCheckGracePeriod: 420
+      HealthCheckGracePeriod: 900
       TargetGroupARNs: [!Ref FrontendTG, !Ref BackendTG, !Ref IntakeTG]
       MetricsCollection: [{Granularity: 1Minute}]
       Tags:
@@ -445,6 +446,11 @@ Resources:
             DB_PASS=$(secret ${DBSecret} | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
             JWT=$(secret ${JwtSecret})
             DB_URL="mysql+pymysql://munchbox:$DB_PASS@${Database.Endpoint.Address}:3306/munchbox"
+            for repo in backend; do
+              until aws ecr describe-images --region $REGION --repository-name ${AWS::StackName}/$repo --image-ids imageTag=latest >/dev/null 2>&1; do
+                echo "waiting for $repo image"; sleep 20
+              done
+            done
             aws ecr get-login-password --region $REGION | docker login --username AWS --password-stdin $REGISTRY
             # Seed the demo restaurant once (idempotent) so the app can be logged into right away.
             for i in 1 2 3 4 5; do

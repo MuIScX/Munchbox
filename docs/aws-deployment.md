@@ -14,7 +14,7 @@ an AWS Academy Learner Lab account (no IAM resources are created).
 | Compute | **Web ASG** (2–4 × t3.medium, CPU target tracking 50 %) running frontend + backend + intake containers; **Worker ASG** (exactly 1, self-healing) running the forecast scheduler |
 | Data | RDS MySQL 8, db.t3.micro, **Multi-AZ**, encrypted gp3, daily backups |
 | Security | 3 security groups (ALB → app → DB chain), Secrets Manager for DB password / JWT key / intake API key, IMDSv2 required, no SSH (Session Manager only) |
-| Delivery | 3 ECR repositories (scan on push); a one-shot **builder** EC2 that clones the repo, builds and pushes images, signals CloudFormation and terminates |
+| Delivery | 3 ECR repositories (scan on push); a one-shot **builder** EC2 that clones the repo, builds and pushes images, and terminates (app instances wait until the images exist in ECR) |
 | Operations | CloudWatch Logs group (container logs via `awslogs`), ALB 5xx alarm, RDS CPU alarm, detailed monitoring on web instances |
 
 ## Steps
@@ -24,7 +24,7 @@ an AWS Academy Learner Lab account (no IAM resources are created).
    `deploy/aws/munchbox-stack.yaml`.
 3. Stack name `munchbox`. Keep the default parameters, or set `DBMultiAZ=false` to save credits.
 4. Acknowledge and **Submit**. Creation takes about 20–25 minutes; most of that is
-   RDS Multi-AZ and the image build (the stack waits for the builder's signal).
+   RDS Multi-AZ and the image build (app instances wait until their images are in ECR).
 5. Open the **Outputs** tab:
    * `AppURL`: the web application (register a restaurant, then log in)
    * `ApiHealth`: should return `{"status":"ok","database":true}`
