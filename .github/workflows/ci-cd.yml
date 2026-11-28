@@ -2,7 +2,7 @@ name: CI/CD Pipeline
 
 on:
   push:
-    branches: [main]
+    branches: [main, aws-deploy]   # image push + Linode deploy stay main-only (see job conditions)
   pull_request:
     branches: [main]
 
@@ -77,14 +77,14 @@ jobs:
         with:
           node-version: "20"
           cache: "npm"
-          cache-dependency-path: ./Frontend/munchboxui/package-lock.json
+          cache-dependency-path: ./frontend/package-lock.json
 
       - name: Install dependencies
-        working-directory: ./Frontend/munchboxui
+        working-directory: ./frontend
         run: npm ci
 
       - name: Build check
-        working-directory: ./Frontend/munchboxui
+        working-directory: ./frontend
         env:
           NEXT_PUBLIC_API_URL: ${{ secrets.NEXT_PUBLIC_API_URL }}
         run: npm run build
@@ -116,7 +116,7 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: ./backend
-          file: ./backend/backend.Dockerfile
+          file: ./backend/Dockerfile
           push: true
           tags: |
             ${{ env.BACKEND_IMAGE }}:latest
@@ -127,8 +127,8 @@ jobs:
       - name: Build & push frontend
         uses: docker/build-push-action@v5
         with:
-          context: ./Frontend/munchboxui
-          file: ./Frontend/munchboxui/frontend.Dockerfile
+          context: ./frontend
+          file: ./frontend/Dockerfile
           push: true
           tags: |
             ${{ env.FRONTEND_IMAGE }}:latest
@@ -169,8 +169,9 @@ jobs:
           host: ${{ secrets.LINODE_HOST }}
           username: ${{ secrets.LINODE_USER }}
           key: ${{ secrets.LINODE_SSH_KEY }}
-          source: "docker-compose.prod.yml,nginx.conf"
+          source: "deploy/linode/docker-compose.prod.yml,deploy/linode/nginx.conf"
           target: "/opt/munchbox"
+          strip_components: 2
 
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1.0.3

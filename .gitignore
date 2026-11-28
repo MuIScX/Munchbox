@@ -1,14 +1,26 @@
-# Python bytecode
+# Python
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
 
-# Ignore all .DS_Store files (MacOS based file)
+# Node / Next.js
+node_modules/
+.next/
+out/
+
+# Secrets — only *.env.example files are committed
+.env
+.env.*
+!.env.example
+
+# Forecast plots written in LOCAL mode
+backend/forecast_outputs/
+
+# OS / tooling
 .DS_Store
-.env.production
 MunchBox.postman_collection
-
-# Claude Code
 .claude/
 CLAUDE.md
 .impeccable.md

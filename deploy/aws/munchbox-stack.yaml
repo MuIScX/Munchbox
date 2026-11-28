@@ -1,0 +1,509 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  MunchBox on AWS (Learner Lab compatible). Multi-AZ VPC, Application Load
+  Balancer with path routing, auto-scaled web tier, self-healing scheduler
+  worker, RDS MySQL (Multi-AZ), Secrets Manager, ECR and CloudWatch Logs.
+  Uses only the pre-created LabInstanceProfile (no IAM resources are created).
+
+Parameters:
+  GitRepoUrl:
+    Type: String
+    Default: https://github.com/MuIScX/Munchbox.git
+    Description: Public Git repository the builder instance clones.
+  GitBranch:
+    Type: String
+    Default: aws-deploy
+  WebInstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues: [t3.small, t3.medium, t3.large]
+    Description: PyMC forecasting needs >= 4 GiB RAM, so t3.medium is the minimum recommended.
+  WorkerInstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues: [t3.small, t3.medium, t3.large]
+  WebMinSize:
+    Type: Number
+    Default: 2
+    MinValue: 1
+  WebMaxSize:
+    Type: Number
+    Default: 4
+    MaxValue: 6
+  ScaleOutCpuTarget:
+    Type: Number
+    Default: 50
+    Description: Average CPU % the web Auto Scaling group tries to hold.
+  DBInstanceClass:
+    Type: String
+    Default: db.t3.micro
+    AllowedValues: [db.t3.micro, db.t3.small, db.t3.medium]
+  DBMultiAZ:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Synchronous standby in a second AZ with automatic fail-over.
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  InstanceProfileName:
+    Type: String
+    Default: LabInstanceProfile
+    Description: Learner Lab pre-created instance profile (LabRole).
+
+Resources:
+  # ───────────────────────────── Network ─────────────────────────────
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{Key: Name, Value: munchbox-vpc}]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{Key: Name, Value: munchbox-igw}]
+  IGWAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: {VpcId: !Ref VPC, InternetGatewayId: !Ref InternetGateway}
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.20.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags: [{Key: Name, Value: munchbox-public-a}]
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.20.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags: [{Key: Name, Value: munchbox-public-b}]
+  DataSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.20.11.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags: [{Key: Name, Value: munchbox-data-a}]
+  DataSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.20.12.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      Tags: [{Key: Name, Value: munchbox-data-b}]
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags: [{Key: Name, Value: munchbox-public-rt}]
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: IGWAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+  PublicSubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref PublicSubnetA, RouteTableId: !Ref PublicRouteTable}
+  PublicSubnetBRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref PublicSubnetB, RouteTableId: !Ref PublicRouteTable}
+  # Data subnets keep the VPC's main route table: local traffic only, no internet route.
+
+  # ───────────────────────────── Security groups ─────────────────────────────
+  AlbSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Public HTTP to the load balancer
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0}
+      Tags: [{Key: Name, Value: munchbox-alb-sg}]
+  AppSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: App instances accept traffic only from the ALB (no SSH; use Session Manager)
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 3000, ToPort: 3000, SourceSecurityGroupId: !Ref AlbSG}
+        - {IpProtocol: tcp, FromPort: 8001, ToPort: 8002, SourceSecurityGroupId: !Ref AlbSG}
+      Tags: [{Key: Name, Value: munchbox-app-sg}]
+  DbSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: MySQL reachable only from app instances
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 3306, ToPort: 3306, SourceSecurityGroupId: !Ref AppSG}
+      Tags: [{Key: Name, Value: munchbox-db-sg}]
+
+  # ───────────────────────────── Secrets ─────────────────────────────
+  DBSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub ${AWS::StackName}/db
+      Description: RDS master credentials for MunchBox
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"munchbox"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+  JwtSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub ${AWS::StackName}/jwt
+      Description: JWT signing key for the MunchBox API
+      GenerateSecretString: {PasswordLength: 64, ExcludePunctuation: true}
+  IntakeApiKey:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub ${AWS::StackName}/intake-api-key
+      Description: X-API-Key expected by the intake service (POS / scanners)
+      GenerateSecretString: {PasswordLength: 40, ExcludePunctuation: true}
+
+  # ───────────────────────────── Database ─────────────────────────────
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: MunchBox data subnets (2 AZs)
+      SubnetIds: [!Ref DataSubnetA, !Ref DataSubnetB]
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBInstanceIdentifier: !Sub ${AWS::StackName}-mysql
+      Engine: mysql
+      DBInstanceClass: !Ref DBInstanceClass
+      AllocatedStorage: "20"
+      StorageType: gp3
+      StorageEncrypted: true
+      MultiAZ: !Ref DBMultiAZ
+      DBName: munchbox
+      MasterUsername: munchbox
+      MasterUserPassword: !Sub "{{resolve:secretsmanager:${DBSecret}:SecretString:password}}"
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VPCSecurityGroups: [!Ref DbSG]
+      PubliclyAccessible: false
+      BackupRetentionPeriod: 1
+      DeletionProtection: false
+      DeleteAutomatedBackups: true
+
+  # ───────────────────────────── Images & logs ─────────────────────────────
+  BackendRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub ${AWS::StackName}/backend
+      EmptyOnDelete: true
+      ImageScanningConfiguration: {ScanOnPush: true}
+  FrontendRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub ${AWS::StackName}/frontend
+      EmptyOnDelete: true
+      ImageScanningConfiguration: {ScanOnPush: true}
+  IntakeRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub ${AWS::StackName}/intake
+      EmptyOnDelete: true
+      ImageScanningConfiguration: {ScanOnPush: true}
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /munchbox/${AWS::StackName}
+      RetentionInDays: 7
+
+  # One-shot build server: clones the repo, builds the three images, pushes
+  # them to ECR, signals CloudFormation and terminates itself.
+  Builder:
+    Type: AWS::EC2::Instance
+    DependsOn: [PublicDefaultRoute]
+    CreationPolicy:
+      ResourceSignal: {Count: 1, Timeout: PT45M}
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: t3.large
+      IamInstanceProfile: !Ref InstanceProfileName
+      SubnetId: !Ref PublicSubnetA
+      SecurityGroupIds: [!Ref AppSG]
+      InstanceInitiatedShutdownBehavior: terminate
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {VolumeSize: 30, VolumeType: gp3, DeleteOnTermination: true}
+      Tags: [{Key: Name, Value: munchbox-builder}]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          exec > >(tee /var/log/munchbox-build.log) 2>&1
+          signal() { /opt/aws/bin/cfn-signal -e "$1" --stack ${AWS::StackName} --resource Builder --region ${AWS::Region}; }
+          dnf install -y docker git aws-cfn-bootstrap
+          trap 'signal 1; shutdown -h now' ERR
+          set -eo pipefail
+          systemctl start docker
+          REGISTRY=${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com
+          aws ecr get-login-password --region ${AWS::Region} | docker login --username AWS --password-stdin $REGISTRY
+          git clone --depth 1 --branch ${GitBranch} ${GitRepoUrl} /src
+          cd /src
+          TAG=$(git rev-parse --short HEAD)
+          for svc in backend frontend intake; do
+            docker build -t $REGISTRY/${AWS::StackName}/$svc:$TAG -t $REGISTRY/${AWS::StackName}/$svc:latest ./$svc
+            docker push --all-tags $REGISTRY/${AWS::StackName}/$svc
+          done
+          trap - ERR
+          signal 0
+          shutdown -h now
+
+  # ───────────────────────────── Load balancer ─────────────────────────────
+  ALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    DependsOn: IGWAttachment
+    Properties:
+      Name: !Sub ${AWS::StackName}-alb
+      Scheme: internet-facing
+      Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+      SecurityGroups: [!Ref AlbSG]
+      LoadBalancerAttributes:
+        # The forecast endpoint runs MCMC synchronously and can take minutes.
+        - {Key: idle_timeout.timeout_seconds, Value: "600"}
+  FrontendTG:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref VPC
+      Protocol: HTTP
+      Port: 3000
+      HealthCheckPath: /login
+      Matcher: {HttpCode: "200-399"}
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      TargetGroupAttributes:
+        - {Key: deregistration_delay.timeout_seconds, Value: "30"}
+  BackendTG:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref VPC
+      Protocol: HTTP
+      Port: 8001
+      HealthCheckPath: /api/health
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      TargetGroupAttributes:
+        - {Key: deregistration_delay.timeout_seconds, Value: "30"}
+  IntakeTG:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref VPC
+      Protocol: HTTP
+      Port: 8002
+      HealthCheckPath: /intake/health
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      TargetGroupAttributes:
+        - {Key: deregistration_delay.timeout_seconds, Value: "30"}
+  HttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ALB
+      Port: 80
+      Protocol: HTTP
+      DefaultActions: [{Type: forward, TargetGroupArn: !Ref FrontendTG}]
+  ApiRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref HttpListener
+      Priority: 10
+      Conditions: [{Field: path-pattern, PathPatternConfig: {Values: ["/api/*"]}}]
+      Actions: [{Type: forward, TargetGroupArn: !Ref BackendTG}]
+  IntakeRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref HttpListener
+      Priority: 20
+      Conditions: [{Field: path-pattern, PathPatternConfig: {Values: ["/intake/*"]}}]
+      Actions: [{Type: forward, TargetGroupArn: !Ref IntakeTG}]
+
+  # ───────────────────────────── Web tier (auto scaled) ─────────────────────────────
+  WebLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub ${AWS::StackName}-web
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmiId
+        InstanceType: !Ref WebInstanceType
+        IamInstanceProfile: {Name: !Ref InstanceProfileName}
+        SecurityGroupIds: [!Ref AppSG]
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 2}
+        Monitoring: {Enabled: true}
+        TagSpecifications:
+          - ResourceType: instance
+            Tags: [{Key: Name, Value: munchbox-web}, {Key: Role, Value: web}]
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            exec > >(tee /var/log/munchbox-boot.log) 2>&1
+            dnf install -y docker
+            systemctl enable --now docker
+            REGION=${AWS::Region}
+            REGISTRY=${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com
+            IID=$(TOKEN=$(curl -sX PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60'); curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
+            secret() { aws secretsmanager get-secret-value --region $REGION --secret-id "$1" --query SecretString --output text; }
+            DB_PASS=$(secret ${DBSecret} | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
+            DB_URL="mysql+pymysql://munchbox:$DB_PASS@${Database.Endpoint.Address}:3306/munchbox"
+            JWT=$(secret ${JwtSecret})
+            INTAKE_KEY=$(secret ${IntakeApiKey})
+            aws ecr get-login-password --region $REGION | docker login --username AWS --password-stdin $REGISTRY
+            log() { echo "--log-driver awslogs --log-opt awslogs-region=$REGION --log-opt awslogs-group=${LogGroup} --log-opt awslogs-stream=web/$IID/$1"; }
+            docker run -d --name backend --restart always -p 8001:8001 $(log backend) \
+              -e TZ=Asia/Bangkok -e ENVIRONMENT=production -e DATABASE_URL="$DB_URL" -e JWT_SECRET="$JWT" \
+              -e AUTO_CREATE_TABLES=true -e SCHEDULER_ENABLED=false -e DB_POOL_SIZE=5 \
+              $REGISTRY/${AWS::StackName}/backend:latest
+            docker run -d --name intake --restart always -p 8002:8002 $(log intake) \
+              -e TZ=Asia/Bangkok -e DATABASE_URL="$DB_URL" -e INTAKE_API_KEY="$INTAKE_KEY" \
+              $REGISTRY/${AWS::StackName}/intake:latest
+            docker run -d --name frontend --restart always -p 3000:3000 $(log frontend) \
+              $REGISTRY/${AWS::StackName}/frontend:latest
+
+  WebASG:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    DependsOn: [Builder, PublicDefaultRoute]
+    UpdatePolicy:
+      AutoScalingRollingUpdate:
+        MinInstancesInService: 1
+        MaxBatchSize: 1
+        PauseTime: PT5M
+    Properties:
+      AutoScalingGroupName: !Sub ${AWS::StackName}-web-asg
+      VPCZoneIdentifier: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+      LaunchTemplate:
+        LaunchTemplateId: !Ref WebLaunchTemplate
+        Version: !GetAtt WebLaunchTemplate.LatestVersionNumber
+      MinSize: !Ref WebMinSize
+      MaxSize: !Ref WebMaxSize
+      DesiredCapacity: !Ref WebMinSize
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 420
+      TargetGroupARNs: [!Ref FrontendTG, !Ref BackendTG, !Ref IntakeTG]
+      MetricsCollection: [{Granularity: 1Minute}]
+      Tags:
+        - {Key: Project, Value: munchbox, PropagateAtLaunch: true}
+
+  WebCpuScaling:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref WebASG
+      PolicyType: TargetTrackingScaling
+      EstimatedInstanceWarmup: 300
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification: {PredefinedMetricType: ASGAverageCPUUtilization}
+        TargetValue: !Ref ScaleOutCpuTarget
+
+  # ───────────────────────────── Worker (scheduler, self-healing) ─────────────────────────────
+  WorkerLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub ${AWS::StackName}-worker
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmiId
+        InstanceType: !Ref WorkerInstanceType
+        IamInstanceProfile: {Name: !Ref InstanceProfileName}
+        SecurityGroupIds: [!Ref AppSG]
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 2}
+        TagSpecifications:
+          - ResourceType: instance
+            Tags: [{Key: Name, Value: munchbox-worker}, {Key: Role, Value: worker}]
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            exec > >(tee /var/log/munchbox-boot.log) 2>&1
+            dnf install -y docker
+            systemctl enable --now docker
+            REGION=${AWS::Region}
+            REGISTRY=${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com
+            secret() { aws secretsmanager get-secret-value --region $REGION --secret-id "$1" --query SecretString --output text; }
+            DB_PASS=$(secret ${DBSecret} | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
+            JWT=$(secret ${JwtSecret})
+            aws ecr get-login-password --region $REGION | docker login --username AWS --password-stdin $REGISTRY
+            docker run -d --name scheduler --restart always \
+              --log-driver awslogs --log-opt awslogs-region=$REGION --log-opt awslogs-group=${LogGroup} --log-opt awslogs-stream=worker/scheduler \
+              -e TZ=Asia/Bangkok -e ENVIRONMENT=production \
+              -e DATABASE_URL="mysql+pymysql://munchbox:$DB_PASS@${Database.Endpoint.Address}:3306/munchbox" \
+              -e JWT_SECRET="$JWT" -e AUTO_CREATE_TABLES=true -e SCHEDULER_ENABLED=true -e SCHEDULER_SYNC_MINUTES=5 \
+              $REGISTRY/${AWS::StackName}/backend:latest
+
+  WorkerASG:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    DependsOn: [Builder, PublicDefaultRoute]
+    Properties:
+      AutoScalingGroupName: !Sub ${AWS::StackName}-worker-asg
+      VPCZoneIdentifier: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+      LaunchTemplate:
+        LaunchTemplateId: !Ref WorkerLaunchTemplate
+        Version: !GetAtt WorkerLaunchTemplate.LatestVersionNumber
+      MinSize: "1"
+      MaxSize: "1"
+      DesiredCapacity: "1"
+      HealthCheckType: EC2
+      HealthCheckGracePeriod: 300
+      Tags:
+        - {Key: Project, Value: munchbox, PropagateAtLaunch: true}
+
+  # ───────────────────────────── Monitoring ─────────────────────────────
+  Unhealthy5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-alb-5xx
+      AlarmDescription: Backend returning server errors through the load balancer
+      Namespace: AWS/ApplicationELB
+      MetricName: HTTPCode_Target_5XX_Count
+      Dimensions: [{Name: LoadBalancer, Value: !GetAtt ALB.LoadBalancerFullName}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 10
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  DbCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-rds-cpu
+      Namespace: AWS/RDS
+      MetricName: CPUUtilization
+      Dimensions: [{Name: DBInstanceIdentifier, Value: !Ref Database}]
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+
+Outputs:
+  AppURL:
+    Description: Open this in a browser
+    Value: !Sub http://${ALB.DNSName}
+  ApiHealth:
+    Value: !Sub http://${ALB.DNSName}/api/health
+  IntakeEndpoint:
+    Description: POS / scanner endpoint (send header X-API-Key)
+    Value: !Sub http://${ALB.DNSName}/intake/receive
+  IntakeApiKeySecret:
+    Description: Secrets Manager secret holding the intake API key
+    Value: !Ref IntakeApiKey
+  DatabaseEndpoint:
+    Value: !GetAtt Database.Endpoint.Address
+  LogGroupName:
+    Value: !Ref LogGroup
